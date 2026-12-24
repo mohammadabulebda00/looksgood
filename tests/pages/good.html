@@ -1,0 +1,32 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bloom Studio</title>
+<style>
+  body { font-family: Arial, sans-serif; margin: 0; color: #1d1d1f; }
+  header { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; padding: 16px; }
+  nav a { display: inline-block; padding: 12px 10px; font-size: 16px; color: #1d4ed8; }
+  .hero { padding: 40px 16px; background: #f6f6f6; }
+  .hero h1 { font-size: clamp(28px, 6vw, 40px); margin: 0; }
+  .hero p { color: #555; }
+  .pricing { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 16px; padding: 16px; }
+  .card { border: 1px solid #ddd; padding: 16px; }
+</style>
+</head>
+<body>
+<header>
+  <strong>Bloom</strong>
+  <nav><a href="#work">Work</a><a href="#about">About</a></nav>
+</header>
+<section class="hero">
+  <h1>We design brands people remember</h1>
+  <p>Strategy, identity and websites for small companies.</p>
+</section>
+<section class="pricing" id="work">
+  <div class="card"><h2>Starter</h2><p>For new shops.</p></div>
+  <div class="card" id="about"><h2>Studio</h2><p>For growing teams.</p></div>
+</section>
+</body>
+</html>
