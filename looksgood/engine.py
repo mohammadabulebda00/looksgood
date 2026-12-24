@@ -59,10 +59,13 @@ class Issue:
     rects: dict
     details: dict
     shots: dict = field(default_factory=dict)
+    group: str = ""
+    count: int = 1
+    places: list = field(default_factory=list)
 
     @property
     def key(self) -> str:
-        return f"{self.page}|{self.rule}|{self.selector or re.sub(r'[0-9.]+', '#', self.message)}"
+        return f"{self.page}|{self.rule}|{self.group}"
 
 
 @dataclass
@@ -275,22 +278,57 @@ def _link_issue(page, raw, page_url, vp, selector, rule, message, details, href=
                     rect=found and found["rect"], details=details))
 
 
+def _generic(selector: str | None) -> str:
+    """The selector without positions, so the same component in many places reads as one."""
+    return re.sub(r":nth-of-type\(\d+\)", "", selector or "")
+
+
+def _group(item: dict) -> str:
+    """Issues with the same cause share a group: fixing one CSS rule fixes all of them."""
+    rule, d = item["rule"], item.get("details") or {}
+    if rule == "low-contrast":
+        return f"{d.get('color')} on {d.get('background')}"
+    if rule == "small-text":
+        return f"{d.get('fontSize')}px"
+    if rule in ("small-tap-target", "missing-name", "missing-alt", "clipped-text", "overflowing-element",
+                "heavy-image", "oversized-image"):
+        last = _generic(item.get("selector")).split(" > ")[-1]
+        last = re.sub(r"#[\w-]*\d[\w-]*", "", last)  # ids with numbers are per-item (#post_123)
+        tag = re.match(r"[a-z0-9]*", (item.get("snippet") or "<x").lstrip("<")).group(0)
+        return last or tag or item.get("selector") or ""
+    return item.get("selector") or re.sub(r"[0-9.]+", "#", item["message"])
+
+
 def _merge(raw: list[dict]) -> list[Issue]:
-    """One issue per problem, listing every screen size where it shows."""
+    """One issue per cause, listing every place and every screen size where it shows."""
     merged: dict[str, Issue] = {}
     order = {"error": 0, "warning": 1}
     for item in raw:
-        probe = Issue(0, item["page"], item["rule"], item["severity"], item["message"], item.get("selector"),
-                      item.get("snippet"), item.get("text", ""), [], {}, item.get("details") or {})
-        existing = merged.get(probe.key)
-        if existing is None:
-            merged[probe.key] = existing = probe
-        if item["viewport"] not in existing.viewports:
-            existing.viewports.append(item["viewport"])
+        group = _group(item)
+        key = f"{item['page']}|{item['rule']}|{group}"
+        issue = merged.get(key)
+        if issue is None:
+            issue = merged[key] = Issue(0, item["page"], item["rule"], item["severity"], item["message"],
+                                        item.get("selector"), item.get("snippet"), item.get("text", ""), [], {},
+                                        item.get("details") or {}, group=group)
+        if item["viewport"] not in issue.viewports:
+            issue.viewports.append(item["viewport"])
+        place = next((pl for pl in issue.places if pl["selector"] == item.get("selector")), None)
+        if place is None:
+            place = {"selector": item.get("selector"), "snippet": item.get("snippet"), "text": item.get("text", ""),
+                     "rects": {}}
+            issue.places.append(place)
         if item.get("rect"):
-            existing.rects[item["viewport"]] = item["rect"]
+            place["rects"][item["viewport"]] = item["rect"]
+            if place is issue.places[0]:
+                issue.rects[item["viewport"]] = item["rect"]
+    for issue in merged.values():
+        issue.count = len(issue.places)
+        if issue.count > 1:
+            issue.message += f" Found in {issue.count} places."
+        issue.places = issue.places[:20]
     issues = sorted(merged.values(), key=lambda i: (order.get(i.severity, 2), list(RULES).index(i.rule)
-                                                    if i.rule in RULES else 99, i.page))
+                                                    if i.rule in RULES else 99, -i.count, i.page))
     for n, issue in enumerate(issues, 1):
         issue.id = n
     return issues

@@ -2,7 +2,7 @@
 // Every issue carries a selector, a short HTML snippet and a rectangle in page coordinates,
 // so a person can see it on the screenshot and a coding agent can find it in the source.
 (options) => {
-  const opts = Object.assign({ minTap: 24, minFont: 12, contrastAA: 4.5, contrastLarge: 3, limit: 25 }, options || {});
+  const opts = Object.assign({ minTap: 24, minFont: 12, contrastAA: 4.5, contrastLarge: 3, limit: 60 }, options || {});
   const vw = document.documentElement.clientWidth;
   const sx = window.scrollX, sy = window.scrollY;
   const issues = [];
@@ -223,13 +223,15 @@
     const r = el.getBoundingClientRect();
     const inlineLink = el.tagName === 'A' && getComputedStyle(el).display === 'inline' && el.parentElement &&
       ownText(el.parentElement).length > 20;
-    if (!inlineLink && (r.width < opts.minTap || r.height < opts.minTap) && !['checkbox', 'radio'].includes(el.type)) {
+    if (!inlineLink && (r.width < opts.minTap || r.height < opts.minTap) && !['checkbox', 'radio', 'range', 'hidden'].includes(el.type)) {
       add('small-tap-target', 'warning', el, `Only ${Math.round(r.width)}×${Math.round(r.height)}px: hard to tap. Make it at least ${opts.minTap}×${opts.minTap}px.`,
         { width: Math.round(r.width), height: Math.round(r.height) });
     }
     const name = (el.innerText || '').trim() || el.getAttribute('aria-label') || el.getAttribute('title') ||
       (el.getAttribute('aria-labelledby') && document.getElementById(el.getAttribute('aria-labelledby'))?.innerText) ||
       [...el.querySelectorAll('img[alt]')].map(i => i.alt).join('').trim() || el.value || el.placeholder ||
+      [...el.querySelectorAll('[aria-label],[title]')].map(n => n.getAttribute('aria-label') || n.getAttribute('title')).join('').trim() ||
+      [...el.querySelectorAll('svg title')].map(t => t.textContent).join('').trim() ||
       (el.id && document.querySelector(`label[for="${CSS.escape(el.id)}"]`)?.innerText);
     if (!name || !String(name).trim()) {
       add('missing-name', 'warning', el, 'This control has no name: screen readers announce it as just "button" or "link".');

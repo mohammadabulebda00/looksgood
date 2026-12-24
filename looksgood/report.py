@@ -39,9 +39,13 @@ def _mark(draw: ImageDraw.ImageDraw, rect: dict, number: int, color, offset=(0, 
 
 def annotate(report: Report) -> None:
     by_shot = defaultdict(list)
+    extra = defaultdict(list)
     for issue in report.issues:
         for vp, rect in issue.rects.items():
             by_shot[(issue.page, vp)].append((issue, rect))
+        for place in issue.places[1:]:
+            for vp, rect in place["rects"].items():
+                extra[(issue.page, vp)].append((issue, rect))
     for shot in report.screenshots:
         marks = by_shot.get((shot.page, shot.viewport), [])
         if not marks:
@@ -49,7 +53,7 @@ def annotate(report: Report) -> None:
         clean = Image.open(shot.path).convert("RGB")
         marked = clean.copy()
         draw = ImageDraw.Draw(marked)
-        for issue, rect in marks:
+        for issue, rect in marks + extra.get((shot.page, shot.viewport), []):
             if rect["y"] > shot.height:
                 continue
             _mark(draw, rect, issue.id, COLORS[issue.severity])
@@ -107,6 +111,9 @@ def render(report: Report, change: dict | None = None) -> str:
             code += f'<p class="label">Where</p><code class="sel">{e(i.selector)}</code>'
         if i.snippet:
             code += f'<pre>{e(i.snippet)}</pre>'
+        if i.count > 1:
+            more = "".join(f"<li><code>{e(pl['selector'] or '')}</code></li>" for pl in i.places[1:12])
+            code += f'<details><summary>{i.count - 1} more place{"s" if i.count > 2 else ""}</summary><ul class="more">{more}</ul></details>'
         page = f'<p class="page">{e(i.page)}</p>' if len(report.pages) > 1 else ""
         cards.append(f"""
 <article class="issue {i.severity}" data-sev="{i.severity}" data-vp="{' '.join(i.viewports)}" id="issue-{i.id}">
@@ -165,6 +172,8 @@ pre {{ font:12.5px/1.5 ui-monospace,Consolas,monospace; background:#1b1d22; colo
 h2 {{ margin:40px 0 12px; font-size:20px; }}
 .fulls {{ display:flex; gap:16px; align-items:flex-start; overflow-x:auto; }}
 .full img {{ width:320px; border:1px solid var(--line); border-radius:8px; }}
+details {{ margin-top:8px; }} summary {{ cursor:pointer; color:var(--muted); min-height:32px; }}
+.more {{ margin:6px 0 0; padding-left:18px; font-size:13px; }}
 .empty {{ font-size:18px; color:var(--ok); font-weight:600; }}
 .foot {{ color:var(--muted); font-size:13px; margin-top:40px; }}
 </style></head>
