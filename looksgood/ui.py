@@ -74,6 +74,7 @@ footer { margin-top:48px; color:var(--muted); font-size:14px; }
     <label><input type="checkbox" name="vp" value="tablet" checked> Tablet</label>
     <label><input type="checkbox" name="vp" value="desktop" checked> Desktop</label>
     <label>Pages <input type="number" id="pages" min="1" max="30" value="1"></label>
+    <label><input type="checkbox" id="dark"> Dark mode</label>
   </fieldset>
 </form>
 <p id="status" role="status" aria-live="polite"></p>
@@ -97,7 +98,7 @@ function start(again) {
   if (!vps.length) { $('status').textContent = 'Pick at least one screen.'; return; }
   $('go').disabled = $('again').disabled = true; $('status').className = '';
   $('status').textContent = 'Opening the page…';
-  api('/api/check', {url: $('url').value, viewports: vps, pages: +$('pages').value || 1, again})
+  api('/api/check', {url: $('url').value, viewports: vps, pages: +$('pages').value || 1, dark: $('dark').checked, again})
     .then(() => { clearInterval(polling); polling = setInterval(poll, 700); });
 }
 function poll() {
@@ -122,14 +123,16 @@ setInterval(() => api('/api/alive'), 5000);
 </body></html>"""
 
 
-def _run(url: str, viewports: list, pages: int, again: bool) -> None:
+def _run(url: str, viewports: list, pages: int, again: bool, dark: bool = False) -> None:
     from .engine import check
     from .report import write
 
     try:
-        before = STATE["last"] if again else None
-        report = check(url, out_dir=OUT, viewports=viewports, pages=pages,
+        # "Check again" compares only with the same page, not with a different address typed since.
+        before = STATE["last"] if again and STATE.get("asked") == url else None
+        report = check(url, out_dir=OUT, viewports=viewports, pages=pages, dark=dark,
                        progress=lambda m: STATE.update(log=m))
+        STATE["asked"] = url
         data = write(report, before)
         STATE.update(result=data["summary"], change=data.get("compare"), last=data, error=None)
     except Exception as error:  # noqa: BLE001 - shown to the person
@@ -186,17 +189,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self) -> None:
         if not self._ok() or urlparse(self.path).path != "/api/check":
             return self._send(403, b"Forbidden", "text/plain")
-        length = int(self.headers.get("Content-Length") or 0)
-        data = json.loads(self.rfile.read(min(length, 10000)) or b"{}")
-        if STATE["running"]:
-            return self._json({"started": False})
-        url = str(data.get("url", "")).strip()
-        if not url:
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+            data = json.loads(self.rfile.read(max(0, min(length, 10000))) or b"{}")
+            url = str(data.get("url", "")).strip()
+            pages = max(1, min(int(data.get("pages") or 1), 30))
+        except (ValueError, TypeError, AttributeError):
+            return self._send(400, b"Bad request", "text/plain")
+        if STATE["running"] or not url:
             return self._json({"started": False})
         STATE.update(running=True, log="Opening the page…", error=None)
-        threading.Thread(target=_run, args=(url, data.get("viewports") or None,
-                                            max(1, min(int(data.get("pages") or 1), 30)), bool(data.get("again"))),
-                         daemon=True).start()
+        threading.Thread(target=_run, args=(url, data.get("viewports") or None, pages, bool(data.get("again")),
+                                            bool(data.get("dark"))), daemon=True).start()
         self._json({"started": True})
 
 

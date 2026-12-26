@@ -57,12 +57,37 @@
     if (style.visibility === 'hidden' || style.display === 'none' || parseFloat(style.opacity) === 0) return false;
     const r = el.getBoundingClientRect();
     if (r.width < 1 || r.height < 1) return false;
+    // A skip link parked off the screen until it gets focus is not a layout problem.
+    if ((r.bottom + sy <= 0 || r.right + sx <= 0) && ['absolute', 'fixed'].includes(style.position)) return false;
     for (let n = el; n && n !== document.documentElement; n = n.parentElement) {
       const s = getComputedStyle(n);
       if (parseFloat(s.opacity) === 0) return false;
+      if (screenReaderOnly(n, s)) return false;
       if (n.getAttribute && n.getAttribute('aria-hidden') === 'true' && n !== el) return false;
     }
     return true;
+  }
+
+  // The usual ways to keep text for screen readers while hiding it from the eye.
+  function screenReaderOnly(n, s) {
+    if (s.position !== 'absolute' && s.position !== 'fixed') return false;
+    const r = n.getBoundingClientRect();
+    if ((r.width <= 1 || r.height <= 1) && s.overflow !== 'visible') return true;
+    return /^rect\((0px|1px)[, ]+(0px|1px)[, ]+(0px|1px)[, ]+(0px|1px)\)$/.test(s.clip) || /inset\((50%|100%)\)/.test(s.clipPath);
+  }
+
+  // A photo or video laid behind the text (not as a CSS background) hides the real colour behind it.
+  function overMedia(el) {
+    const r = el.getBoundingClientRect();
+    const x = r.left + r.width / 2, y = r.top + r.height / 2;
+    for (let n = el.parentElement, up = 0; n && n !== document.body && up < 4; n = n.parentElement, up++) {
+      for (const m of n.querySelectorAll(':scope > img, :scope > video, :scope > canvas, :scope > picture > img, :scope > * > video')) {
+        if (m.contains(el) || !['absolute', 'fixed'].includes(getComputedStyle(m).position)) continue;
+        const b = m.getBoundingClientRect();
+        if (x >= b.left && x <= b.right && y >= b.top && y <= b.bottom) return true;
+      }
+    }
+    return false;
   }
 
   function ownText(el) {
@@ -170,7 +195,8 @@
 
     const fg = parseColor(s.color);
     const bg = backgroundOf(el);
-    if (fg && bg) {
+    // WCAG exempts disabled controls.
+    if (fg && bg && !el.closest(':disabled, [aria-disabled="true"]') && !overMedia(el)) {
       const color = fg.a < 1 ? blend(fg, bg) : fg;
       const r = ratio(color, bg);
       const large = size >= 24 || (size >= 18.66 && weight >= 700);

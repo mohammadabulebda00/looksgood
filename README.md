@@ -83,11 +83,25 @@ looksgood localhost:3000 --pages 20            # follow links and check up to 20
 looksgood ./dist/index.html --viewports phone  # a built file, phone only
 looksgood https://your-site.com --json         # everything as JSON, for scripts and agents
 looksgood URL --compare old/report.json        # what changed since an earlier report
+looksgood URL --dark                           # check the dark colour scheme
+looksgood URL --wait-for ".products"           # wait for content that loads later
+looksgood URL --ignore small-text --ignore "low-contrast:.footer"
+looksgood URL --header "Authorization: Bearer …" --auth state.json   # protected pages
 looksgood ui                                   # the app, in your browser
 ```
 
 The report goes to `looksgood-report/`: `report.html` to read, `report.json` for tools, and the screenshots in `shots/`.
 It exits with `1` when it finds errors, so it can fail a CI build. Use `--fail-on warning` to be stricter or `--fail-on never` to only report.
+
+## In CI (GitHub Actions)
+
+Fail a pull request when the built page breaks on a phone. The report is attached to the run.
+
+```yaml
+- uses: mohammadabulebda00/looksgood@main
+  with:
+    url: dist/index.html
+```
 
 ## What it checks
 

@@ -4,9 +4,15 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import re
+import threading
 import time
+import urllib.error
+import urllib.request
+from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass, field
+from pathlib import Path
 from typing import Callable
 from urllib.parse import urldefrag, urljoin, urlparse
 
@@ -117,10 +123,14 @@ def launch(playwright):
 
 
 def normalize_url(url: str) -> str:
-    url = url.strip()
+    url = url.strip().strip('"')
+    if not url:
+        raise ValueError("Give a web address, localhost:PORT or an .html file.")
     if os.path.exists(url):
-        return "file:///" + os.path.abspath(url).replace("\\", "/").lstrip("/")
+        return Path(url).resolve().as_uri()  # also encodes spaces and # in file names
     if not re.match(r"^[a-z]+://", url, re.I):
+        if re.match(r"^(\.{0,2}[\\/]|[a-z]:)", url, re.I) or re.search(r"^[^/]*\.html?$", url, re.I):
+            raise ValueError(f"No such file: {url}")
         url = ("http://" if re.match(r"^(localhost|127\.|\[::1\])", url) else "https://") + url
     return url
 
@@ -130,10 +140,59 @@ def _same_site(a: str, b: str) -> bool:
     return pa.scheme == pb.scheme and pa.netloc == pb.netloc
 
 
-def check(url: str, out_dir: str = "looksgood-report", viewports: list | None = None, pages: int = 1,
-          links: bool = True, max_links: int = 60, progress: Callable[[str], None] | None = None) -> Report:
-    from playwright.sync_api import sync_playwright
+class _Screen(threading.Thread):
+    """One browser for one screen size. Playwright objects stay on the thread that made them."""
 
+    def __init__(self, viewport: str):
+        super().__init__(daemon=True, name=f"looksgood-{viewport}")
+        self.jobs: queue.Queue = queue.Queue()
+        self.start()
+
+    def submit(self, *args) -> Future:
+        future: Future = Future()
+        self.jobs.put((future, args))
+        return future
+
+    def close(self) -> None:
+        self.jobs.put(None)
+        self.join(30)
+
+    def run(self) -> None:
+        playwright = browser = None
+        try:
+            from playwright.sync_api import sync_playwright
+
+            playwright = sync_playwright().start()
+            browser = launch(playwright)
+        except Exception as error:  # noqa: BLE001 - reported through every job
+            failure = error
+        while True:
+            job = self.jobs.get()
+            if job is None:
+                break
+            future, args = job
+            try:
+                if browser is None:
+                    raise failure
+                future.set_result(_check_view(browser, *args))
+            except Exception as error:  # noqa: BLE001
+                future.set_exception(error)
+        if browser is not None:
+            browser.close()
+        if playwright is not None:
+            playwright.stop()
+
+
+def check(url: str, out_dir: str = "looksgood-report", viewports: list | None = None, pages: int = 1,
+          links: bool = True, max_links: int = 60, progress: Callable[[str], None] | None = None,
+          dark: bool = False, wait_for: str | None = None, delay: float = 0, ignore: list | None = None,
+          headers: dict | None = None, storage_state: str | None = None) -> Report:
+    """Check a page (and, with pages > 1, the pages it links to) on every screen size at once.
+
+    dark: emulate the dark colour scheme. wait_for: a CSS selector to wait for before measuring.
+    delay: extra seconds after load. ignore: rules to skip, "rule" or "rule:part-of-selector".
+    headers: extra HTTP headers. storage_state: a Playwright storage file, for pages behind a login.
+    """
     say = progress or (lambda message: None)
     url = normalize_url(url)
     viewports = [v for v in (viewports or list(VIEWPORTS)) if v in VIEWPORTS] or list(VIEWPORTS)
@@ -145,29 +204,38 @@ def check(url: str, out_dir: str = "looksgood-report", viewports: list | None = 
     report = Report(url=url, started=time.time(), viewports=viewports, out_dir=os.path.abspath(out_dir))
     raw: list[dict] = []
 
-    with sync_playwright() as p:
-        browser = launch(p)
-        try:
-            queue, seen = [url], {urldefrag(url)[0]}
-            while queue and len(report.pages) < max(1, pages):
-                page_url = queue.pop(0)
-                report.pages.append(page_url)
-                index = len(report.pages)
-                for vp in viewports:
-                    say(f"Checking {page_url} on {vp}")
-                    found = _check_view(browser, page_url, vp, index, shots_dir, report, raw,
-                                        check_links=links and vp == viewports[-1], max_links=max_links, say=say)
-                    if vp == viewports[-1] and pages > 1:
-                        for link in found:
-                            clean = urldefrag(link)[0]
-                            if (_same_site(clean, url) and clean not in seen
-                                    and not re.search(r"\.(pdf|zip|jpe?g|png|gif|webp|svg|mp4|docx?|xlsx?)$", clean, re.I)):
-                                seen.add(clean)
-                                queue.append(clean)
-        finally:
-            browser.close()
+    options = {"dark": dark, "wait_for": wait_for, "delay": delay, "headers": headers,
+               "storage_state": storage_state}
+    link_cache: dict = {}
+    screens = [_Screen(vp) for vp in viewports]
+    try:
+        waiting, seen = [url], {urldefrag(url)[0]}
+        while waiting and len(report.pages) < max(1, pages):
+            page_url = waiting.pop(0)
+            report.pages.append(page_url)
+            index = len(report.pages)
+            say(f"Checking {page_url} on {', '.join(viewports)}")
+            jobs = [screen.submit(page_url, vp, index, shots_dir, options) for vp, screen in zip(viewports, screens)]
+            results = [job.result() for job in jobs]  # in screen order, so two runs number issues alike
+            for found in results:
+                raw += found["raw"]
+                if found["shot"]:
+                    report.screenshots.append(found["shot"])
+            if links:
+                last = results[-1]
+                _check_links(last, page_url, viewports[-1], max_links, raw, say, link_cache, headers)
+            if pages > 1:
+                for link in results[-1]["links"]:
+                    clean = urldefrag(link)[0]
+                    if (_same_site(clean, url) and clean not in seen
+                            and not re.search(r"\.(pdf|zip|jpe?g|png|gif|webp|svg|mp4|docx?|xlsx?)$", clean, re.I)):
+                        seen.add(clean)
+                        waiting.append(clean)
+    finally:
+        for screen in screens:
+            screen.close()
 
-    report.issues = _merge(raw)
+    report.issues = _merge([item for item in raw if not _ignored(item, ignore or [])])
     errors = sum(1 for i in report.issues if i.severity == "error")
     warnings = len(report.issues) - errors
     report.score = max(0, 100 - errors * SEVERITY_WEIGHT["error"] - warnings * SEVERITY_WEIGHT["warning"])
@@ -175,11 +243,24 @@ def check(url: str, out_dir: str = "looksgood-report", viewports: list | None = 
     return report
 
 
-def _check_view(browser, page_url, vp, index, shots_dir, report, raw, check_links, max_links, say) -> list:
+def _ignored(item: dict, ignore: list) -> bool:
+    for entry in ignore:
+        rule, _, part = entry.partition(":")
+        if item["rule"] == rule.strip() and (not part or part.strip() in (item.get("selector") or "")):
+            return True
+    return False
+
+
+def _check_view(browser, page_url, vp, index, shots_dir, options) -> dict:
     size = VIEWPORTS[vp]
+    raw: list[dict] = []
+    out = {"raw": raw, "links": [], "shot": None, "anchors": [], "elements": {}}
     context = browser.new_context(viewport={"width": size["width"], "height": size["height"]},
                                   is_mobile=size["mobile"], has_touch=size["mobile"],
-                                  user_agent=PHONE_UA if vp == "phone" else None, device_scale_factor=1)
+                                  user_agent=PHONE_UA if vp == "phone" else None, device_scale_factor=1,
+                                  color_scheme="dark" if options["dark"] else "light",
+                                  extra_http_headers=options["headers"] or None,
+                                  storage_state=options["storage_state"])
     page = context.new_page()
     console, failed = [], []
     page.on("console", lambda m: m.type == "error" and console.append(m.text))
@@ -193,11 +274,20 @@ def _check_view(browser, page_url, vp, index, shots_dir, report, raw, check_link
                         message=f"The page did not open: {str(error).splitlines()[0][:200]}", selector=None,
                         snippet=None, text="", rect=None, details={}))
         context.close()
-        return []
+        return out
     try:
         page.wait_for_load_state("networkidle", timeout=8000)
     except Exception:  # noqa: BLE001 - pages with live connections never go idle
         pass
+    if options["wait_for"]:
+        try:
+            page.wait_for_selector(options["wait_for"], timeout=15000)
+        except Exception:  # noqa: BLE001
+            raw.append(dict(page=page_url, viewport=vp, rule="failed-request", severity="error",
+                            message=f"Waited 15s but nothing matched {options['wait_for']!r}.", selector=None,
+                            snippet=None, text="", rect=None, details={}))
+    if options["delay"]:
+        page.wait_for_timeout(min(float(options["delay"]), 60) * 1000)
     # Scroll through once so lazy images and scroll animations settle, then back to the top.
     page.evaluate("""async () => {
         const step = innerHeight * 0.8;
@@ -223,59 +313,72 @@ def _check_view(browser, page_url, vp, index, shots_dir, report, raw, check_link
                         message=f"{status}: {res_url[:160]}", selector=None, snippet=None, text="", rect=None,
                         details={"url": res_url, "status": status}))
 
-    if check_links:
-        _check_links(page, context, page_url, result["links"], max_links, raw, vp, say)
+    out["links"] = result["links"]
+    out["anchors"] = page.evaluate("""() => [...document.querySelectorAll('a[href^="#"]')]
+        .map(a => a.getAttribute('href').slice(1)).filter(h => h && h !== 'top')
+        .filter(h => !document.getElementById(decodeURIComponent(h)) && !document.getElementsByName(decodeURIComponent(h)).length)""")
+    # Where each link sits, so a broken one can be boxed on the screenshot after the page is closed.
+    out["elements"] = page.evaluate("""() => { const map = {};
+        for (const el of document.querySelectorAll('a[href]')) {
+            const r = el.getBoundingClientRect();
+            const info = { rect: { x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) },
+                           snippet: el.outerHTML.slice(0, 200), text: el.innerText.trim().slice(0, 80) };
+            map[el.href] ??= info; map[el.getAttribute('href')] ??= info;
+        }
+        return map; }""")
 
     height = min(result["meta"]["pageHeight"], MAX_SHOT_HEIGHT)
     path = os.path.join(shots_dir, f"p{index}-{vp}.png")
-    page.screenshot(path=path, full_page=height == result["meta"]["pageHeight"],
+    page.screenshot(path=path, full_page=True,  # a clip alone would stop at the bottom of the window
                     clip=None if height == result["meta"]["pageHeight"] else
                     {"x": 0, "y": 0, "width": size["width"], "height": height})
-    report.screenshots.append(PageShot(page_url, vp, path, size["width"], height))
+    out["shot"] = PageShot(page_url, vp, path, size["width"], height)
     context.close()
-    return result["links"]
+    return out
 
 
-def _check_links(page, context, page_url, links, max_links, raw, vp, say) -> None:
-    base = urldefrag(page_url)[0]
+def _link_status(href: str, headers: dict | None):
+    """The HTTP status of a link, or a short error text. HEAD first, GET when the server dislikes HEAD."""
+    status = None
+    for method in ("HEAD", "GET"):
+        request = urllib.request.Request(href, method=method, headers={"User-Agent": PHONE_UA, "Accept": "*/*",
+                                                                     **(headers or {})})
+        try:
+            with urllib.request.urlopen(request, timeout=12) as response:
+                return response.status
+        except urllib.error.HTTPError as error:
+            status = error.code
+        except Exception as error:  # noqa: BLE001 - DNS, TLS, refused, bad address
+            status = str(getattr(error, "reason", error)).splitlines()[0][:80]
+    return status
+
+
+def _check_links(found, page_url, vp, max_links, raw, say, cache, headers) -> None:
+    def issue(selector, rule, message, details, info):
+        raw.append(dict(page=page_url, viewport=vp, rule=rule, severity="error", message=message, selector=selector,
+                        snippet=info and info["snippet"], text=(info and info["text"]) or "",
+                        rect=info and info["rect"], details=details))
+
     # In-page anchors: the section has to exist.
-    anchors = page.evaluate("""() => [...document.querySelectorAll('a[href^="#"]')]
-        .map(a => a.getAttribute('href').slice(1)).filter(h => h && h !== 'top')
-        .filter(h => !document.getElementById(decodeURIComponent(h)) && !document.getElementsByName(decodeURIComponent(h)).length)""")
-    for name in dict.fromkeys(anchors):
-        _link_issue(page, raw, page_url, vp, f'a[href="#{name}"]', "broken-anchor",
-                    f'Links to "#{name}", but no element on the page has that id.', {"href": "#" + name})
-    targets = [h for h in links if not urldefrag(h)[0] == base][:max_links]
-    for n, href in enumerate(targets, 1):
-        say(f"Checking links {n}/{len(targets)}")
-        status = None
-        for method in ("head", "get"):
-            try:
-                response = getattr(context.request, method)(href, timeout=12000, max_redirects=8)
-                status = response.status
-                if status not in (403, 405, 501) or method == "get":
-                    break
-            except Exception as error:  # noqa: BLE001
-                status = str(error).splitlines()[0][:80]
+    for name in dict.fromkeys(found["anchors"]):
+        issue(f'a[href="#{name}"]', "broken-anchor", f'Links to "#{name}", but no element on the page has that id.',
+              {"href": "#" + name}, found["elements"].get("#" + name))
+    base = urldefrag(page_url)[0]
+    targets = [h for h in found["links"] if urldefrag(h)[0] != base][:max_links]
+    todo = [h for h in targets if h not in cache]
+    if todo:
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            jobs = {pool.submit(_link_status, h, headers): h for h in todo}
+            for n, job in enumerate(as_completed(jobs), 1):
+                cache[jobs[job]] = job.result()
+                say(f"Checking links {n}/{len(todo)}")
+    for href in targets:
+        status = cache[href]
         if isinstance(status, int) and (status < 400 or status in (401, 403, 429, 999)):
             continue  # 401/403/429/999 usually mean "real page, but bots are blocked"
         attr = href.replace('"', '\\"')
-        _link_issue(page, raw, page_url, vp, None, "broken-link", f"Link is broken ({status}): {href[:160]}",
-                    {"href": href, "status": status}, href=attr)
-
-
-def _link_issue(page, raw, page_url, vp, selector, rule, message, details, href=None) -> None:
-    found = page.evaluate("""([sel, href]) => {
-        const el = sel ? document.querySelector(sel) : [...document.querySelectorAll('a[href]')].find(a => a.href === href);
-        if (!el) return null;
-        const r = el.getBoundingClientRect();
-        return { rect: { x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) },
-                 snippet: el.outerHTML.slice(0, 200), text: el.innerText.trim().slice(0, 80) };
-    }""", [selector, href])
-    raw.append(dict(page=page_url, viewport=vp, rule=rule, severity="error", message=message,
-                    selector=selector or (f'a[href="{href}"]' if href else None),
-                    snippet=found and found["snippet"], text=(found and found["text"]) or "",
-                    rect=found and found["rect"], details=details))
+        issue(f'a[href="{attr}"]', "broken-link", f"Link is broken ({status}): {href[:160]}",
+              {"href": href, "status": status}, found["elements"].get(href))
 
 
 def _generic(selector: str | None) -> str:

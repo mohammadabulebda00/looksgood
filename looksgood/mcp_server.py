@@ -45,16 +45,20 @@ class Session:
     def _out(self, url: str) -> str:
         return os.path.join(self.out_root, hashlib.sha1(url.encode()).hexdigest()[:10])
 
-    def run(self, url: str, pages: int, viewports: list | None, check_links: bool, before: dict | None) -> dict:
+    def run(self, url: str, pages: int, viewports: list | None, check_links: bool, before: dict | None,
+            options: dict | None = None) -> dict:
         from .engine import check, normalize_url
         from .report import write
 
         url = normalize_url(url)
         with self.lock:
-            report = check(url, out_dir=self._out(url), viewports=viewports, pages=pages, links=check_links)
+            options = options or {}
+            report = check(url, out_dir=self._out(url), viewports=viewports, pages=pages, links=check_links,
+                           **options)
             data = write(report, before)
             self.report, self.last = report, data
-            self.args = {"url": url, "pages": pages, "viewports": viewports, "check_links": check_links}
+            self.args = {"url": url, "pages": pages, "viewports": viewports, "check_links": check_links,
+                         "options": options}
         return self.brief(data)
 
     @staticmethod
@@ -114,7 +118,8 @@ def build_server(session: Session):
 
     @server.tool(annotations=reads)
     def check_site(url: str, pages: int = 1, viewports: Optional[list[Viewport]] = None,
-                   check_links: bool = True) -> dict[str, Any]:
+                   check_links: bool = True, dark: bool = False, wait_for: Optional[str] = None,
+                   ignore: Optional[list[str]] = None) -> dict[str, Any]:
         """Open a page in a real browser on phone, tablet and desktop and list what looks or works broken:
         sideways scroll, elements off screen, overlapping or cut-off text, low contrast, small text and tap
         targets, broken images/links, missing names/alt, RTL mistakes, failed requests and JS errors.
@@ -124,10 +129,13 @@ def build_server(session: Session):
             url: https address, localhost:PORT (your dev server), or a path to an .html file
             pages: follow links on the same site and check up to this many pages (1-30)
             viewports: any of phone (390px), tablet (820px), desktop (1440px); default all three
-            check_links: also check that links work (slower on pages with many links)
+            check_links: also check that links work
+            dark: check the dark colour scheme
+            wait_for: CSS selector to wait for first, for content that loads after the page (SPAs)
+            ignore: rules to skip, 'rule' or 'rule:part-of-selector'
         """
         return guard(session.run, url, max(1, min(int(pages), 30)), list(viewports) if viewports else None,
-                     check_links, None)
+                     check_links, None, {"dark": dark, "wait_for": wait_for, "ignore": ignore})
 
     @server.tool(annotations=reads)
     def show_issue(id: int) -> list:
@@ -167,7 +175,7 @@ def build_server(session: Session):
         if not session.args:
             raise ToolError("Run check_site first.")
         a = session.args
-        return guard(session.run, a["url"], a["pages"], a["viewports"], a["check_links"], session.last)
+        return guard(session.run, a["url"], a["pages"], a["viewports"], a["check_links"], session.last, a["options"])
 
     return server
 

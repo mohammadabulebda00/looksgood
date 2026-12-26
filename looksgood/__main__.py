@@ -4,6 +4,8 @@
     looksgood localhost:3000 --pages 10         follow links and check up to 10 pages
     looksgood ./dist/index.html --json          print the issues as JSON (for scripts and agents)
     looksgood URL --compare looksgood-report/report.json   show what got fixed since last time
+    looksgood URL --dark --wait-for "#app .card"  check dark mode, after the content has loaded
+    looksgood URL --ignore small-text --ignore "low-contrast:.footer"
     looksgood mcp                               run as an MCP server for Claude Code, Codex, Cursor...
     looksgood ui                                open the app in your browser
 """
@@ -15,6 +17,7 @@ import json
 import os
 import sys
 import webbrowser
+from pathlib import Path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -39,6 +42,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-links", action="store_true", help="don't check that links work")
     parser.add_argument("--compare", metavar="REPORT_JSON", help="an earlier report.json, to see what changed")
     parser.add_argument("--json", action="store_true", help="print the full result as JSON")
+    parser.add_argument("--dark", action="store_true", help="check the dark colour scheme")
+    parser.add_argument("--wait-for", metavar="SELECTOR", help="wait for this CSS selector before measuring")
+    parser.add_argument("--delay", type=float, default=0, help="extra seconds to wait after the page loads")
+    parser.add_argument("--ignore", action="append", default=[], metavar="RULE[:SELECTOR]",
+                        help="skip a rule, or a rule on selectors containing this text (repeatable)")
+    parser.add_argument("--header", action="append", default=[], metavar="'Name: value'",
+                        help="extra HTTP header, e.g. for a protected preview (repeatable)")
+    parser.add_argument("--auth", metavar="STATE_JSON", help="Playwright storage state, for pages behind a login")
     parser.add_argument("--open", action="store_true", help="open the report in the browser")
     parser.add_argument("--fail-on", choices=["error", "warning", "never"], default="error",
                         help="exit with 1 when issues of this level are found (default: error)")
@@ -52,9 +63,15 @@ def main(argv: list[str] | None = None) -> int:
     compare_path = args.compare
     if compare_path:
         before = load(compare_path)  # read now: the new report may overwrite this file
-    report = check(args.url, out_dir=args.out, viewports=[v.strip() for v in args.viewports.split(",")],
-                   pages=args.pages, links=not args.no_links,
-                   progress=None if args.json else (lambda m: print(f"· {m}", file=sys.stderr)))
+    headers = dict((name.strip(), value.strip()) for name, _, value in (h.partition(":") for h in args.header))
+    try:
+        report = check(args.url, out_dir=args.out, viewports=[v.strip() for v in args.viewports.split(",")],
+                       pages=args.pages, links=not args.no_links, dark=args.dark, wait_for=args.wait_for,
+                       delay=args.delay, ignore=args.ignore, headers=headers or None, storage_state=args.auth,
+                       progress=None if args.json else (lambda m: print(f"· {m}", file=sys.stderr)))
+    except (ValueError, RuntimeError, OSError) as error:
+        print(f"looksgood: {error}", file=sys.stderr)
+        return 2
     data = write(report, before)
     s = data["summary"]
     if args.json:
@@ -69,7 +86,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"\nSince last report: {len(c['fixed'])} fixed, {len(c['remaining'])} still there, {len(c['new'])} new.")
         print(f"\nReport: {os.path.join(report.out_dir, 'report.html')}")
     if args.open:
-        webbrowser.open("file:///" + os.path.join(report.out_dir, "report.html").replace("\\", "/"))
+        webbrowser.open(Path(report.out_dir, "report.html").as_uri())
     if args.fail_on == "never":
         return 0
     bad = s["errors"] + (s["warnings"] if args.fail_on == "warning" else 0)

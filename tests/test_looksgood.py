@@ -18,6 +18,37 @@ def rules(report):
     return {i.rule for i in report.issues}
 
 
+class OptionTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, ignore_errors=True)
+        self.page = os.path.join(PAGES, "hidden.html")
+
+    def test_hidden_on_purpose_is_not_a_problem(self):
+        report = check(self.page, out_dir=self.tmp, viewports=["phone"])
+        self.assertEqual([(i.rule, i.selector) for i in report.issues], [])
+
+    def test_screenshot_covers_a_tall_page(self):
+        from PIL import Image
+
+        report = check(self.page, out_dir=self.tmp, viewports=["phone"])
+        [shot] = report.screenshots
+        with Image.open(shot.path) as image:
+            self.assertEqual(image.size, (390, 12000))
+
+    def test_dark_mode_and_ignore(self):
+        dark = check(self.page, out_dir=self.tmp, viewports=["phone"], dark=True)
+        self.assertIn("low-contrast", rules(dark))
+        quiet = check(self.page, out_dir=self.tmp, viewports=["phone"], dark=True, ignore=["low-contrast:note"])
+        self.assertNotIn("note", " ".join(i.selector or "" for i in quiet.issues))
+        none = check(self.page, out_dir=self.tmp, viewports=["phone"], dark=True, ignore=["low-contrast"])
+        self.assertNotIn("low-contrast", rules(none))
+
+    def test_missing_file_is_a_clear_error(self):
+        with self.assertRaises(ValueError):
+            check("./no-such-page.html", out_dir=self.tmp)
+
+
 class CheckTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

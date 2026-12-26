@@ -19,7 +19,8 @@ uvx --from git+https://github.com/mohammadabulebda00/looksgood looksgood <url> -
 ```
 
 `<url>` can be `http://localhost:5173` (start the dev server first), a deployed address, or a built
-`.html` file. Add `--pages 10` to follow links across the site. The report is in `looksgood-report/`:
+`.html` file. Add `--pages 10` to follow links across the site, `--dark` for the dark theme, and
+`--wait-for "<selector>"` when content loads after the page does. The report is in `looksgood-report/`:
 `report.json` for you, `report.html` for the user, and close-up PNGs of every issue in `shots/`.
 
 ## The loop
