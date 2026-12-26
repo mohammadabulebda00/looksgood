@@ -40,6 +40,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--viewports", default="phone,tablet,desktop", help="phone,tablet,desktop (any of them)")
     parser.add_argument("--out", default="looksgood-report", help="report folder (default: looksgood-report)")
     parser.add_argument("--no-links", action="store_true", help="don't check that links work")
+    parser.add_argument("--pdf", action="store_true", help="save a printable report.pdf")
+    parser.add_argument("--history", action="store_true", help="archive screenshots and compare with the last run")
     parser.add_argument("--compare", metavar="REPORT_JSON", help="an earlier report.json, to see what changed")
     parser.add_argument("--json", action="store_true", help="print the full result as JSON")
     parser.add_argument("--dark", action="store_true", help="check the dark colour scheme")
@@ -73,6 +75,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"looksgood: {error}", file=sys.stderr)
         return 2
     data = write(report, before)
+    if args.pdf or args.history:
+        from .report import export
+        export(report, args.pdf, args.history)
     s = data["summary"]
     if args.json:
         print(json.dumps(data, ensure_ascii=False, indent=1))

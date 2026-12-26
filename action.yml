@@ -19,7 +19,7 @@ inputs:
 runs:
   using: composite
   steps:
-    - uses: actions/setup-python@v5
+    - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
       with:
         python-version: "3.12"
     - shell: bash
@@ -32,7 +32,7 @@ runs:
         EXTRA: ${{ inputs.args }}
       run: looksgood "$URL" --pages "$PAGES" --fail-on "$FAIL_ON" $EXTRA
     - if: always()
-      uses: actions/upload-artifact@v4
+      uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
       with:
         name: looksgood-report
         path: looksgood-report

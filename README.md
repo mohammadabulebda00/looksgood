@@ -147,3 +147,11 @@ The tests check every rule against planted problems in [`tests/pages/bad.html`](
 ## License
 
 MIT
+
+### Private headers and optional exports
+
+Custom headers apply only to the original scheme, host and port. Redirects do not inherit them.
+Use a short-lived test credential. Keep reports and browser state out of public artifacts.
+Run `looksgood URL --history --pdf` to create report.pdf and a local history directory.
+Each run stores screenshots, a score entry in scores.jsonl and pixel differences for matching pages
+and viewports after the first run. Remove old runs when no longer needed.

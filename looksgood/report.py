@@ -205,3 +205,51 @@ document.querySelectorAll('.bar button').forEach(b => b.addEventListener('click'
 }}));
 </script>
 </body></html>"""
+
+def export(report, pdf, history):
+    """Keep optional run history separate from the replaceable report files."""
+    from pathlib import Path
+    import hashlib
+    import shutil
+    import time
+    from PIL import ImageChops, ImageOps
+
+    root = Path(report.out_dir)
+    if history:
+        archive = root / "history" / hashlib.sha256(report.url.encode()).hexdigest()[:16]
+        archive.mkdir(parents=True, exist_ok=True)
+        previous = sorted(archive.glob("*/index.json"))
+        old = json.loads(previous[-1].read_text("utf-8")) if previous else {}
+        run = archive / str(time.time_ns())
+        run.mkdir()
+        index = {}
+        for n, shot in enumerate(report.screenshots):
+            key = json.dumps([shot.page, shot.viewport])
+            name = f"{n}.png"
+            original = Path(shot.path.removesuffix("-marked.png") + ".png") if shot.path.endswith("-marked.png") else Path(shot.path)
+            shutil.copyfile(original, run / name)
+            index[key] = name
+            if key in old and old[key].split(".")[0].isdigit() and old[key].endswith(".png"):
+                prior = previous[-1].parent / old[key]
+                if prior.is_file() and prior.resolve().parent == previous[-1].parent.resolve():
+                    with Image.open(prior) as a, Image.open(original) as b:
+                        size = max(a.width, b.width), max(a.height, b.height)
+                        def padded(image):
+                            canvas = Image.new("RGB", size)
+                            canvas.paste(image, (0, 0))
+                            return canvas
+                        diff = ImageChops.difference(padded(a), padded(b))
+                        ImageOps.autocontrast(diff).save(run / f"{n}-diff.png")
+        (run / "index.json").write_text(json.dumps(index), encoding="utf-8")
+        with (archive / "scores.jsonl").open("a", encoding="utf-8") as log:
+            log.write(json.dumps(dict(report.summary(), run=run.name)) + "\n")
+    if pdf:
+        from .engine import launch
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as pw:
+            browser = launch(pw)
+            page = browser.new_page()
+            page.goto((root / "report.html").as_uri())
+            page.evaluate("async () => Promise.all([...document.images].map(i => {i.loading='eager';return i.decode()}))")
+            page.pdf(path=str(root / "report.pdf"), format="A4", print_background=True)
+            browser.close()

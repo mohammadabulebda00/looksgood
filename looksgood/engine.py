@@ -135,6 +135,31 @@ def normalize_url(url: str) -> str:
     return url
 
 
+def _origin(url):
+    try:
+        p = urlparse(url)
+        if p.scheme in ("https", "http") and p.hostname and p.username is None and "\\" not in p.netloc:
+            return p.scheme, p.hostname, p.port if p.port is not None else (443 if p.scheme == "https" else 80)
+    except ValueError:
+        pass
+    return None
+
+
+def _route(route, origin, headers):
+    if not origin or _origin(route.request.url) != origin:
+        return route.continue_()
+    # continue_(headers=...) also applies overrides to redirects. Fetch exactly one hop.
+    from playwright.sync_api import Error
+    try:
+        response = route.fetch(headers={**route.request.headers, **headers}, max_redirects=0)
+    except Error:
+        return route.abort("failed")
+    try:
+        route.fulfill(response=response)
+    finally:
+        response.dispose()
+
+
 def _same_site(a: str, b: str) -> bool:
     pa, pb = urlparse(a), urlparse(b)
     return pa.scheme == pb.scheme and pa.netloc == pb.netloc
@@ -199,12 +224,12 @@ def check(url: str, out_dir: str = "looksgood-report", viewports: list | None = 
     shots_dir = os.path.join(out_dir, "shots")
     os.makedirs(shots_dir, exist_ok=True)
     for name in os.listdir(shots_dir):
-        if name.endswith(".png"):
+        if re.fullmatch(r"p\d+-(phone|tablet|desktop)(-marked|-issue\d+)?\.png", name):
             os.remove(os.path.join(shots_dir, name))
     report = Report(url=url, started=time.time(), viewports=viewports, out_dir=os.path.abspath(out_dir))
     raw: list[dict] = []
 
-    options = {"dark": dark, "wait_for": wait_for, "delay": delay, "headers": headers,
+    options = {"origin": _origin(url), "dark": dark, "wait_for": wait_for, "delay": delay, "headers": headers,
                "storage_state": storage_state}
     link_cache: dict = {}
     screens = [_Screen(vp) for vp in viewports]
@@ -221,11 +246,15 @@ def check(url: str, out_dir: str = "looksgood-report", viewports: list | None = 
                 raw += found["raw"]
                 if found["shot"]:
                     report.screenshots.append(found["shot"])
+            targets = list(dict.fromkeys(h for result in results for h in result["links"]))
             if links:
-                last = results[-1]
-                _check_links(last, page_url, viewports[-1], max_links, raw, say, link_cache, headers)
+                candidates = [h for h in targets if urldefrag(h)[0] != urldefrag(page_url)[0]]
+                selected = set(candidates[:max_links])
+                for found, vp in zip(results, viewports):
+                    subset = dict(found, links=[h for h in found["links"] if h in selected])
+                    _check_links(subset, page_url, vp, max_links, raw, say, link_cache, headers, options["origin"])
             if pages > 1:
-                for link in results[-1]["links"]:
+                for link in targets:
                     clean = urldefrag(link)[0]
                     if (_same_site(clean, url) and clean not in seen
                             and not re.search(r"\.(pdf|zip|jpe?g|png|gif|webp|svg|mp4|docx?|xlsx?)$", clean, re.I)):
@@ -259,8 +288,10 @@ def _check_view(browser, page_url, vp, index, shots_dir, options) -> dict:
                                   is_mobile=size["mobile"], has_touch=size["mobile"],
                                   user_agent=PHONE_UA if vp == "phone" else None, device_scale_factor=1,
                                   color_scheme="dark" if options["dark"] else "light",
-                                  extra_http_headers=options["headers"] or None,
+                                  service_workers="block" if options["headers"] else "allow",
                                   storage_state=options["storage_state"])
+    if options["headers"]:
+        context.route("**/*", lambda route: _route(route, options["origin"], options["headers"]))
     page = context.new_page()
     console, failed = [], []
     page.on("console", lambda m: m.type == "error" and console.append(m.text))
@@ -316,13 +347,16 @@ def _check_view(browser, page_url, vp, index, shots_dir, options) -> dict:
     out["links"] = result["links"]
     out["anchors"] = page.evaluate("""() => [...document.querySelectorAll('a[href^="#"]')]
         .map(a => a.getAttribute('href').slice(1)).filter(h => h && h !== 'top')
-        .filter(h => !document.getElementById(decodeURIComponent(h)) && !document.getElementsByName(decodeURIComponent(h)).length)""")
+        .filter(h => {
+            try { h = decodeURIComponent(h); } catch { return true; }
+            return !document.getElementById(h) && !document.getElementsByName(h).length;
+        })""")
     # Where each link sits, so a broken one can be boxed on the screenshot after the page is closed.
     out["elements"] = page.evaluate("""() => { const map = {};
         for (const el of document.querySelectorAll('a[href]')) {
             const r = el.getBoundingClientRect();
             const info = { rect: { x: Math.round(r.left + scrollX), y: Math.round(r.top + scrollY), w: Math.round(r.width), h: Math.round(r.height) },
-                           snippet: el.outerHTML.slice(0, 200), text: el.innerText.trim().slice(0, 80) };
+                           snippet: el.outerHTML.slice(0, 200), text: (el.innerText || el.textContent || "").trim().slice(0, 80) };
             map[el.href] ??= info; map[el.getAttribute('href')] ??= info;
         }
         return map; }""")
@@ -341,9 +375,10 @@ def _link_status(href: str, headers: dict | None):
     """The HTTP status of a link, or a short error text. HEAD first, GET when the server dislikes HEAD."""
     status = None
     for method in ("HEAD", "GET"):
-        request = urllib.request.Request(href, method=method, headers={"User-Agent": PHONE_UA, "Accept": "*/*",
-                                                                     **(headers or {})})
         try:
+            request = urllib.request.Request(href, method=method, headers={"User-Agent": PHONE_UA, "Accept": "*/*"})
+            for name, value in (headers or {}).items():
+                request.add_unredirected_header(name, value)
             with urllib.request.urlopen(request, timeout=12) as response:
                 return response.status
         except urllib.error.HTTPError as error:
@@ -353,7 +388,7 @@ def _link_status(href: str, headers: dict | None):
     return status
 
 
-def _check_links(found, page_url, vp, max_links, raw, say, cache, headers) -> None:
+def _check_links(found, page_url, vp, max_links, raw, say, cache, headers, origin) -> None:
     def issue(selector, rule, message, details, info):
         raw.append(dict(page=page_url, viewport=vp, rule=rule, severity="error", message=message, selector=selector,
                         snippet=info and info["snippet"], text=(info and info["text"]) or "",
@@ -368,7 +403,7 @@ def _check_links(found, page_url, vp, max_links, raw, say, cache, headers) -> No
     todo = [h for h in targets if h not in cache]
     if todo:
         with ThreadPoolExecutor(max_workers=10) as pool:
-            jobs = {pool.submit(_link_status, h, headers): h for h in todo}
+            jobs = {pool.submit(_link_status, h, headers if origin and _origin(h) == origin else None): h for h in todo}
             for n, job in enumerate(as_completed(jobs), 1):
                 cache[jobs[job]] = job.result()
                 say(f"Checking links {n}/{len(todo)}")
