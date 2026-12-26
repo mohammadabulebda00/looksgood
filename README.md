@@ -1,5 +1,7 @@
 # looksgood
 
+[Windows x64 · looksgood.exe](https://github.com/mohammadabulebda00/looksgood/releases/latest/download/looksgood.exe) · [Release notes](https://github.com/mohammadabulebda00/looksgood/releases/latest) · [SHA-256](https://github.com/mohammadabulebda00/looksgood/releases/latest/download/SHA256SUMS.txt)
+
 **Your AI agent says the page looks good. Make it prove it.**
 
 looksgood opens your site in a real browser on a phone, a tablet and a desktop, and measures what is actually broken: text overflowing the screen, text on top of text, cut-off labels, faint colours, buttons too small to tap, broken images and links, Arabic or Hebrew pages laid out backwards. Every issue comes with a boxed close-up screenshot, a CSS selector and the HTML, so your coding agent can find it, fix it, and check again.
@@ -65,7 +67,7 @@ Then ask: *"Check localhost:5173 with looksgood and fix everything it finds."*
 2. Open it. A page opens in your browser.
 3. Paste your site's address and press **Check it**. You get a score and a report with every problem marked on the screenshot. After you change the site, press **Check again** to see what got fixed.
 
-Windows may say "Windows protected your PC" because the app is new and not signed. Click **More info**, then **Run anyway**. Each release lists the SHA-256 checksum of the file, and the file is built from this repository by [GitHub Actions](.github/workflows/release.yml).
+The EXE is unsigned. Verify its SHA-256 checksum before opening it. Each release lists the SHA-256 checksum of the file, and the file is built from this repository by [GitHub Actions](.github/workflows/release.yml).
 
 ![The looksgood report: score 34, filters for errors, warnings and screen sizes, and a boxed close-up of a card sticking out of a phone screen](docs/report.webp)
 
