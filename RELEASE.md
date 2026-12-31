@@ -27,3 +27,5 @@ Get-FileHash .\looksgood.exe -Algorithm SHA256
 ```
 
 [Source changes](https://github.com/mohammadabulebda00/looksgood/compare/v0.2.0...v0.3.0)
+
+[Code signing policy](https://github.com/mohammadabulebda00/looksgood/blob/main/CODE_SIGNING.md) · [Privacy policy](https://github.com/mohammadabulebda00/looksgood/blob/main/PRIVACY.md)

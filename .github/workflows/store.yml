@@ -1,0 +1,76 @@
+name: Store package
+
+# Builds an MSIX for Microsoft Store and keeps it as a downloadable artifact. Nothing is submitted.
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: preview (local test identity) or final (identity from repository variables)
+        type: choice
+        options: [preview, final]
+        default: preview
+      version:
+        description: Store package version, four parts ending in .0
+        default: 1.0.0.0
+
+permissions:
+  contents: read
+
+jobs:
+  msix:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+      - name: Install
+        run: |
+          python -m pip install -c release-constraints.txt . pyinstaller
+      - name: Test
+        run: python -m unittest discover -s tests -t . -v
+      - name: Build
+        run: >
+          pyinstaller --version-file windows-version.txt --noconfirm --onefile --windowed
+          --name looksgood --icon assets/icon.ico
+          --collect-all playwright --add-data "looksgood/checks.js;looksgood"
+          --exclude-module tkinter
+          run_looksgood.py
+      - name: Test the packaged Windows application
+        shell: pwsh
+        timeout-minutes: 5
+        run: |
+          $file = Get-Item dist/looksgood.exe
+          $tag = "v$($file.VersionInfo.ProductVersion)"
+          $process = Start-Process -FilePath $file.FullName -ArgumentList '--self-test',$tag -WindowStyle Hidden -PassThru -Wait -WorkingDirectory $env:RUNNER_TEMP
+          if ($process.ExitCode -ne 0) { throw "EXE check failed with exit code $($process.ExitCode)" }
+      - name: Package
+        shell: pwsh
+        env:
+          MODE: ${{ inputs.mode }}
+          STORE_VERSION: ${{ inputs.version }}
+          STORE_IDENTITY_NAME: ${{ vars.STORE_IDENTITY_NAME }}
+          STORE_PUBLISHER: ${{ vars.STORE_PUBLISHER }}
+          STORE_PUBLISHER_DISPLAY_NAME: ${{ vars.STORE_PUBLISHER_DISPLAY_NAME }}
+          STORE_DISPLAY_NAME: ${{ vars.STORE_DISPLAY_NAME }}
+        run: |
+          if ($env:MODE -eq 'final') {
+            foreach ($name in 'STORE_IDENTITY_NAME','STORE_PUBLISHER','STORE_PUBLISHER_DISPLAY_NAME','STORE_DISPLAY_NAME') {
+              if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Repository variable $name is missing" }
+            }
+            $identity = Join-Path $env:RUNNER_TEMP identity.json
+            @{ identity = $env:STORE_IDENTITY_NAME; publisher = $env:STORE_PUBLISHER
+               publisherDisplayName = $env:STORE_PUBLISHER_DISPLAY_NAME; displayName = $env:STORE_DISPLAY_NAME
+               version = $env:STORE_VERSION } | ConvertTo-Json | Set-Content $identity -Encoding utf8NoBOM
+            python distribution/store/package.py --identity $identity --exe dist/looksgood.exe --output msix
+          } else {
+            python distribution/store/package.py --preview --exe dist/looksgood.exe --output msix
+          }
+          if ($LASTEXITCODE -ne 0) { throw "Packaging failed" }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: msix-${{ inputs.mode }}
+          path: |
+            msix/*.msix
+            msix/*.sha256
+          if-no-files-found: error

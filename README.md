@@ -146,6 +146,10 @@ python -m unittest discover -s tests -t . -v
 
 The tests check every rule against planted problems in [`tests/pages/bad.html`](tests/pages/bad.html), a clean page that must score 100, the command line, and the MCP loop over stdio.
 
+## Code signing policy
+
+Releases are not signed yet. See the [code signing policy](CODE_SIGNING.md) and the [privacy policy](PRIVACY.md).
+
 ## License
 
 MIT
