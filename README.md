@@ -63,6 +63,10 @@ Then ask: *"Check localhost:5173 with looksgood and fix everything it finds."*
 
 **Agent skill.** [`skills/looksgood/SKILL.md`](skills/looksgood/SKILL.md) teaches the check, fix, recheck loop and how to fix each kind of issue properly (no `overflow-x: hidden` cover-ups). Copy the folder into `~/.claude/skills/` for Claude Code, or into your agent's skills folder. Agents without MCP can run the command line instead; the skill explains how.
 
+## On Glama
+
+looksgood is listed on [Glama](https://glama.ai/mcp/servers/mohammadabulebda00/looksgood), where you can browse its details and quality score.
+
 ## Use it without a terminal
 
 1. Download **looksgood.exe** from the [latest release](https://github.com/mohammadabulebda00/looksgood/releases/latest). One file, no install, no Python.
