@@ -2,6 +2,8 @@
 
 [Windows x64 · looksgood.exe](https://github.com/mohammadabulebda00/looksgood/releases/latest/download/looksgood.exe) · [Release notes](https://github.com/mohammadabulebda00/looksgood/releases/latest) · [SHA-256](https://github.com/mohammadabulebda00/looksgood/releases/latest/download/SHA256SUMS.txt)
 
+[Microsoft Store](https://apps.microsoft.com/detail/9PM4J3XZDD06) (in review: the page opens once Microsoft approves the app)
+
 **Your AI agent says the page looks good. Make it prove it.**
 
 looksgood opens your site in a real browser on a phone, a tablet and a desktop, and measures what is actually broken: text overflowing the screen, text on top of text, cut-off labels, faint colours, buttons too small to tap, broken images and links, Arabic or Hebrew pages laid out backwards. Every issue comes with a boxed close-up screenshot, a CSS selector and the HTML, so your coding agent can find it, fix it, and check again.
